@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { api, query } from "../api/client";
 import type { Compare, Pull, PullPage, Repo } from "../api/types";
+import { BranchPicker } from "../components/BranchPicker";
 import { Empty, ErrorBox, Flash, Loading } from "../components/common";
 import { DiffView } from "../components/DiffView";
 import { Markdown } from "../components/Markdown";
@@ -83,26 +84,9 @@ export function NewPullPage() {
       <h2>Open a pull request</h2>
       <div className="box">
         <div className="box-body row wrap">
-          <label>
-            base{" "}
-            <select className="input" value={base} onChange={(e) => setBase(e.target.value)}>
-              {branches.map((b) => (
-                <option key={b}>{b}</option>
-              ))}
-            </select>
-          </label>
+          <BranchPicker label="base" value={base} branches={branches} onChange={setBase} />
           <span>←</span>
-          <label>
-            compare{" "}
-            <select className="input" value={head} onChange={(e) => setHead(e.target.value)}>
-              <option value="">Choose a branch…</option>
-              {branches
-                .filter((b) => b !== base)
-                .map((b) => (
-                  <option key={b}>{b}</option>
-                ))}
-            </select>
-          </label>
+          <BranchPicker label="compare" value={head} branches={branches.filter((b) => b !== base)} onChange={setHead} />
           <span className="spacer" />
           <label className="btn btn-sm file-btn">
             Load pr_body.json
