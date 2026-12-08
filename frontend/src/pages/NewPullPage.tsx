@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { api, query } from "../api/client";
 import type { Compare, Pull, PullPage, Repo } from "../api/types";
@@ -25,8 +25,10 @@ export function NewPullPage() {
   const { data: branches, error: branchError } = useApi<string[]>(`/repos/${full}/branches`);
   const defaultBranch = repos?.find((r) => r.full_name === full)?.default_branch;
 
-  const [base, setBase] = useState("");
-  const [head, setHead] = useState("");
+  // ?head= and ?base= prefill the branches, e.g. from the Branches page's "New pull request".
+  const [params] = useSearchParams();
+  const [base, setBase] = useState(params.get("base") ?? "");
+  const [head, setHead] = useState(params.get("head") ?? "");
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [draft, setDraft] = useState(false);

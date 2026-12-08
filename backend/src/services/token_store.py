@@ -5,7 +5,8 @@
   since GitHub won't let you approve your own PR.
 
 Tokens saved from the UI go into backend/.env; an exported shell variable with the same
-name is used when .env has none. Neither is ever sent to the browser.
+name is used when .env has none. The tokens are never sent to the browser, except inside the
+clone URL that GET /api/repos/{owner}/{repo}/clone-url builds when the user asks for it.
 """
 
 import os

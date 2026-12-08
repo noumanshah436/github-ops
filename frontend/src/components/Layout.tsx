@@ -67,16 +67,23 @@ export function Layout() {
             github<span className="brand-ops">-ops</span>
           </span>
         </NavLink>
+        <NavLink to="/repositories" className="topbar-link">
+          Repositories
+        </NavLink>
         <RepoPicker />
         <span className="spacer" />
         <TokenBadge />
       </header>
       {base && (
         <nav className="tabs">
+          <NavLink to={base} end>
+            &lt;&gt; Code
+          </NavLink>
           <NavLink to={`${base}/pulls`} end>
             Pull requests
           </NavLink>
           <NavLink to={`${base}/actions`}>Actions</NavLink>
+          <NavLink to={`${base}/branches`}>Branches</NavLink>
           <NavLink to={`${base}/pulls/new`} className="tab-new">
             + New pull request
           </NavLink>

@@ -3,6 +3,8 @@
 A local web app for everyday GitHub work:
 - create, review, approve, merge, close and reopen pull requests; comment, edit, label, assign and request reviewers
 - watch GitHub Actions runs and read their logs
+- manage branches as on GitHub's Branches page: see which are stale, ahead or behind; create, rename, delete, restore and set the default
+- browse repositories as on GitHub: filter the list, read files and READMEs, and copy a clone URL that has your token in it
 
 It's a GUI version of `GitHub_PR_Operations_fashion_studio.md`, using the same two tokens, and it
 works with any repository those tokens can see.
@@ -12,7 +14,8 @@ works with any repository those tokens can see.
 | [`backend/`](backend/README.md) | Python 3.13 · FastAPI · httpx | Stores the tokens and calls the GitHub API. Serves the built UI |
 | [`frontend/`](frontend/README.md) | React 18 · TypeScript · Vite | GitHub-style screens |
 
-The browser talks only to the backend, and only the backend holds the tokens. The backend
+The browser talks only to the backend, and only the backend holds the tokens. The one exception is
+the **HTTPS + token** clone URL, which the backend sends when you open that tab of the **Code** menu. The backend
 listens on `127.0.0.1`, so it's reachable from this computer only.
 
 ## 1. Install the tools (once)

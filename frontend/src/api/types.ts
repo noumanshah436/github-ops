@@ -16,9 +16,102 @@ export type Tokens = Record<TokenKind, TokenInfo | null>;
 
 export interface Repo {
   full_name: string;
+  name: string;
+  owner: string;
   private: boolean;
   default_branch: string;
   pushed_at: string | null;
+  updated_at: string | null;
+  description: string | null;
+  language: string | null;
+  stargazers_count: number;
+  forks_count: number;
+  open_issues_count: number;
+  fork: boolean;
+  archived: boolean;
+  is_template: boolean;
+  topics: string[];
+  html_url: string;
+}
+
+export interface RepoDetail extends Repo {
+  homepage: string | null;
+  watchers_count: number;
+  size: number;
+  license: string | null;
+  clone_url: string;
+  ssh_url: string;
+  parent: string | null;
+  /** Bytes of code per language. */
+  languages: Record<string, number>;
+}
+
+export interface ContentEntry {
+  name: string;
+  path: string;
+  type: "dir" | "file" | "symlink" | "submodule";
+  size: number;
+}
+
+/** A directory listing, or one file (content only for text files under 1 MB). */
+export interface Contents {
+  type: "dir" | "file";
+  path: string;
+  entries: ContentEntry[];
+  name: string;
+  size: number;
+  content: string | null;
+  binary: boolean;
+  too_large: boolean;
+  html_url: string | null;
+}
+
+export interface Readme {
+  name: string;
+  path: string;
+  content: string;
+}
+
+export interface BranchPull {
+  number: number;
+  title: string;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  draft: boolean;
+  url: string;
+}
+
+/** One row of the Branches page. */
+export interface BranchInfo {
+  name: string;
+  sha: string;
+  protected: boolean;
+  updated_at: string | null;
+  message: string | null;
+  author_name: string | null;
+  author_login: string | null;
+  author_avatar: string | null;
+  /** SUCCESS, FAILURE, ERROR, PENDING, EXPECTED, or null when unknown. */
+  checks: string | null;
+  ahead_by: number | null;
+  behind_by: number | null;
+  pull: BranchPull | null;
+}
+
+export interface BranchesOverview {
+  default_branch: string;
+  total_count: number;
+  branches: BranchInfo[];
+  notes: string[];
+}
+
+export interface LatestCommit {
+  sha: string;
+  message: string;
+  author_name: string;
+  author_login: string | null;
+  author_avatar: string | null;
+  date: string;
+  html_url: string;
 }
 
 export interface User {

@@ -1,6 +1,7 @@
 """Offline tests: GitHub is never called; the client's request method is mocked."""
 
 import asyncio
+import base64
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from src.api.routes import branches as branches_route
 from src.main import app
 from src.services.github_client import error_message, github
 from src.services.token_store import TokenStore, mask, token_store
@@ -422,3 +424,396 @@ def test_head_branch_delete_only_for_closed_pr_in_same_repo(
         == 204
     )
     assert deleted == ["DELETE /repos/acme/app/git/refs/heads/feat/x"]
+
+
+def _fake_github(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, httpx.Response]
+) -> list[dict[str, Any]]:
+    """Answer GitHub calls by path; any other path is a 404."""
+    recorded: list[dict[str, Any]] = []
+
+    async def fake_request(
+        method: str, path: str, kind: str = "create", **kwargs: Any
+    ) -> httpx.Response:
+        recorded.append({"method": method, "path": path, "kind": kind, **kwargs})
+        response = answers.get(path)
+        if response is None:
+            raise HTTPException(404, "GitHub: Not Found")
+        if response.status_code >= 400:
+            raise HTTPException(response.status_code, f"GitHub: {response.text}")
+        return response
+
+    monkeypatch.setattr(github, "request", fake_request)
+    return recorded
+
+
+def test_clone_url_carries_the_chosen_token(
+    env_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file.write_text(
+        f"GITHUB_TOKEN={CREATE_TOKEN}\nGITHUB_TOKEN_MERGE={MERGE_TOKEN}\n",
+        encoding="utf-8",
+    )
+    repo = {"clone_url": "https://github.com/acme/app.git"}
+    calls = _fake_github(
+        monkeypatch, {"/repos/acme/app": httpx.Response(200, json=repo)}
+    )
+    client = TestClient(app)
+    body = client.get("/api/repos/acme/app/clone-url").json()
+    assert body == {
+        "url": f"https://x-access-token:{CREATE_TOKEN}@github.com/acme/app.git"
+    }
+    body = client.get("/api/repos/acme/app/clone-url?kind=merge").json()
+    assert (
+        body["url"] == f"https://x-access-token:{MERGE_TOKEN}@github.com/acme/app.git"
+    )
+    assert calls[-1]["kind"] == "merge"
+
+
+def test_contents_lists_folders_first_and_decodes_text_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listing = [
+        {"name": "b.txt", "path": "src/b.txt", "type": "file", "size": 3},
+        {"name": "lib", "path": "src/lib", "type": "dir", "size": 0},
+        {"name": "A.py", "path": "src/A.py", "type": "file", "size": 5},
+    ]
+    text = {
+        "type": "file",
+        "name": "a b.py",
+        "path": "src/a b.py",
+        "size": 6,
+        "encoding": "base64",
+        "content": base64.b64encode("héllo\n".encode()).decode(),
+    }
+    binary = {**text, "content": base64.b64encode(b"\x89PNG\0\0").decode()}
+    calls = _fake_github(
+        monkeypatch,
+        {
+            "/repos/o/r/contents/src": httpx.Response(200, json=listing),
+            "/repos/o/r/contents/src/a%20b.py": httpx.Response(200, json=text),
+            "/repos/o/r/contents/img.png": httpx.Response(200, json=binary),
+        },
+    )
+    client = TestClient(app)
+    body = client.get("/api/repos/o/r/contents?path=/src/&ref=dev").json()
+    assert [e["name"] for e in body["entries"]] == ["lib", "A.py", "b.txt"]
+    assert calls[-1]["params"] == {"ref": "dev"}
+    body = client.get("/api/repos/o/r/contents?path=src/a b.py").json()
+    assert (body["type"], body["content"], body["binary"]) == ("file", "héllo\n", False)
+    body = client.get("/api/repos/o/r/contents?path=img.png").json()
+    assert (body["content"], body["binary"]) == (None, True)
+
+
+def test_missing_readme_and_empty_repo_are_not_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_github(
+        monkeypatch,
+        {
+            "/repos/o/r/contents/": httpx.Response(
+                404, text="This repository is empty."
+            ),
+            "/repos/o/r/commits": httpx.Response(409, text="Git Repository is empty."),
+        },
+    )
+    client = TestClient(app)
+    assert client.get("/api/repos/o/r/readme").json() is None
+    assert client.get("/api/repos/o/r/latest-commit").json() is None
+    assert client.get("/api/repos/o/r/contents").json()["entries"] == []
+    assert client.get("/api/repos/o/r/contents?path=missing").status_code == 404
+
+
+def test_branch_overview_reads_batches_and_flips_compare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    names = [f"b{i}" for i in range(30)]
+    queries: list[dict[str, Any]] = []
+
+    async def fake_get_json(path: str, *args: Any, **params: Any) -> Any:
+        return {"default_branch": "main"}
+
+    async def fake_get_pages(path: str, **params: Any) -> list[Any]:
+        return [{"name": n, "protected": n == "b1"} for n in names]
+
+    async def fake_graphql(query: str, variables: dict[str, Any], *args: Any) -> Any:
+        queries.append(variables)
+        refs = {k: v for k, v in variables.items() if k[0] == "b" and k[1:].isdigit()}
+        if variables["checks"]:
+            raise HTTPException(403, "GitHub: Resource not accessible")
+        return {
+            "repository": {
+                alias: {
+                    "name": ref.removeprefix("refs/heads/"),
+                    "target": {"oid": "abc", "committedDate": f"2026-01-{i + 1:02d}"},
+                    "compare": {"aheadBy": 2, "behindBy": 5},
+                    "associatedPullRequests": {"nodes": []},
+                }
+                for i, (alias, ref) in enumerate(refs.items())
+            }
+        }
+
+    monkeypatch.setattr(github, "get_json", fake_get_json)
+    monkeypatch.setattr(github, "get_pages", fake_get_pages)
+    monkeypatch.setattr(github, "graphql", fake_graphql)
+    body = TestClient(app).get("/api/repos/o/r/branch-overview").json()
+    assert body["total_count"] == 30
+    assert len(body["branches"]) == 30
+    # 30 names in batches of 25: two batches with checks (refused), then two without.
+    assert [len(q) - 4 for q in queries] == [25, 5, 25, 5]
+    first = next(b for b in body["branches"] if b["name"] == "b1")
+    # compare() runs with the default branch as head, so the counts swap.
+    assert (first["ahead_by"], first["behind_by"], first["protected"]) == (5, 2, True)
+    assert body["notes"]
+    assert body["branches"][0]["updated_at"] >= body["branches"][-1]["updated_at"]
+
+
+def test_delete_branch_returns_sha_and_refuses_default(
+    env_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file.write_text(f"GITHUB_TOKEN_MERGE={MERGE_TOKEN}\n", encoding="utf-8")
+    calls = _fake_github(
+        monkeypatch,
+        {
+            "/repos/o/r": httpx.Response(200, json={"default_branch": "main"}),
+            "/repos/o/r/git/ref/heads/feature/x": httpx.Response(
+                200, json={"object": {"sha": "deadbeef"}}
+            ),
+            "/repos/o/r/git/refs/heads/feature/x": httpx.Response(204),
+        },
+    )
+    client = TestClient(app)
+    response = client.delete("/api/repos/o/r/branches/feature/x?account=merge")
+    assert response.json() == {"name": "feature/x", "sha": "deadbeef"}
+    assert (calls[-1]["method"], calls[-1]["kind"]) == ("DELETE", "merge")
+    assert client.delete("/api/repos/o/r/branches/main").status_code == 409
+
+
+def test_create_branch_from_source_or_sha(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_github(
+        monkeypatch,
+        {
+            "/repos/o/r/commits/dev": httpx.Response(200, json={"sha": "cafe"}),
+            "/repos/o/r/git/refs": httpx.Response(201, json={}),
+        },
+    )
+    client = TestClient(app)
+    response = client.post(
+        "/api/repos/o/r/branches", json={"name": "new", "source": "dev"}
+    )
+    assert response.status_code == 201
+    assert calls[-1]["json"] == {"ref": "refs/heads/new", "sha": "cafe"}
+    client.post("/api/repos/o/r/branches", json={"name": "old", "sha": "beef"})
+    assert calls[-1]["json"] == {"ref": "refs/heads/old", "sha": "beef"}
+    assert len(calls) == 3
+
+
+def test_requests_for_other_host_names_are_refused() -> None:
+    client = TestClient(app)
+    assert client.get("/api/health").status_code == 200
+    rebound = client.get("/api/health", headers={"Host": "evil.example:8765"})
+    assert rebound.status_code == 400
+
+
+def test_clone_url_keeps_host_and_port_and_is_not_cached(
+    env_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file.write_text(f"GITHUB_TOKEN={CREATE_TOKEN}\n", encoding="utf-8")
+    repo = {"clone_url": "https://[2001:db8::1]:8443/acme/app.git"}
+    _fake_github(monkeypatch, {"/repos/acme/app": httpx.Response(200, json=repo)})
+    response = TestClient(app).get("/api/repos/acme/app/clone-url")
+    assert response.json()["url"] == (
+        f"https://x-access-token:{CREATE_TOKEN}@[2001:db8::1]:8443/acme/app.git"
+    )
+    assert response.headers["cache-control"] == "no-store"
+
+
+def _overview_fakes(
+    monkeypatch: pytest.MonkeyPatch, checks_error: HTTPException
+) -> list[dict[str, Any]]:
+    queries: list[dict[str, Any]] = []
+
+    async def fake_get_json(path: str, *args: Any, **params: Any) -> Any:
+        return {"default_branch": "main"}
+
+    async def fake_get_pages(path: str, **params: Any) -> list[Any]:
+        return [{"name": "main"}]
+
+    async def fake_graphql(query: str, variables: dict[str, Any], *args: Any) -> Any:
+        queries.append(variables)
+        if variables["checks"]:
+            raise checks_error
+        return {"repository": {"b0": {"name": "main", "target": {"oid": "a"}}}}
+
+    monkeypatch.setattr(github, "get_json", fake_get_json)
+    monkeypatch.setattr(github, "get_pages", fake_get_pages)
+    monkeypatch.setattr(github, "graphql", fake_graphql)
+    return queries
+
+
+def test_permission_403_is_remembered_without_the_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(branches_route, "no_checks_cache", {})
+    denied = HTTPException(
+        403, "GitHub: Resource not accessible by personal access token"
+    )
+    queries = _overview_fakes(monkeypatch, denied)
+    client = TestClient(app)
+    client.get("/api/repos/Acme/App/branch-overview")
+    client.get("/api/repos/acme/app/branch-overview")
+    # First load: refused with checks, then read without. Second load skips the refused try.
+    assert [q["checks"] for q in queries] == [True, False, False]
+    for key in branches_route.no_checks_cache:
+        assert CREATE_TOKEN not in key
+        assert MERGE_TOKEN not in key
+
+
+def test_rate_limit_403_is_raised_and_not_remembered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(branches_route, "no_checks_cache", {})
+    limited = HTTPException(403, "GitHub: API rate limit exceeded for user")
+    _overview_fakes(monkeypatch, limited)
+    response = TestClient(app).get("/api/repos/o/r/branch-overview")
+    assert response.status_code == 403
+    assert branches_route.no_checks_cache == {}
+
+
+def test_blank_branch_names_are_rejected(calls: list[dict[str, Any]]) -> None:
+    client = TestClient(app)
+    assert (
+        client.post("/api/repos/o/r/branches", json={"name": "   "}).status_code == 422
+    )
+    rename = client.post("/api/repos/o/r/branches/a/rename", json={"new_name": " "})
+    assert rename.status_code == 422
+    assert (
+        client.put("/api/repos/o/r/default-branch", json={"branch": ""}).status_code
+        == 422
+    )
+    assert calls == []
+
+
+def test_rename_and_set_default_branch(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _fake_github(
+        monkeypatch,
+        {
+            "/repos/o/r/branches/feature/x/rename": httpx.Response(
+                201, json={"name": "feature/y", "commit": {"sha": "abc"}}
+            ),
+            "/repos/o/r": httpx.Response(200, json={"default_branch": "dev"}),
+        },
+    )
+    client = TestClient(app)
+    response = client.post(
+        "/api/repos/o/r/branches/feature/x/rename",
+        json={"new_name": "  feature/y ", "account": "merge"},
+    )
+    assert response.json() == {"name": "feature/y", "sha": "abc"}
+    assert (calls[-1]["method"], calls[-1]["kind"]) == ("POST", "merge")
+    assert calls[-1]["json"] == {"new_name": "feature/y"}
+    response = client.put("/api/repos/o/r/default-branch", json={"branch": "dev"})
+    assert response.json() == {"default_branch": "dev"}
+    assert (calls[-1]["method"], calls[-1]["json"]) == (
+        "PATCH",
+        {"default_branch": "dev"},
+    )
+
+
+def test_repo_readme_and_latest_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = {
+        "full_name": "o/r",
+        "name": "r",
+        "owner": {"login": "o"},
+        "private": True,
+        "default_branch": "main",
+        "license": {"spdx_id": "MIT"},
+        "clone_url": "https://github.com/o/r.git",
+    }
+    readme = {
+        "name": "README.md",
+        "path": "docs/README.md",
+        "content": base64.b64encode(b"# Hi").decode(),
+    }
+    commit = {
+        "sha": "abc",
+        "html_url": "https://github.com/o/r/commit/abc",
+        "author": None,
+        "commit": {"message": "First line\n\nbody", "author": None},
+    }
+    # /languages is missing from the answers: the page still loads, without the bar.
+    _fake_github(
+        monkeypatch,
+        {
+            "/repos/o/r": httpx.Response(200, json=repo),
+            "/repos/o/r/readme/docs": httpx.Response(200, json=readme),
+            "/repos/o/r/commits": httpx.Response(200, json=[commit]),
+        },
+    )
+    client = TestClient(app)
+    body = client.get("/api/repos/o/r").json()
+    assert (body["owner"], body["license"], body["languages"]) == ("o", "MIT", {})
+    assert client.get("/api/repos/o/r/readme?path=docs").json()["content"] == "# Hi"
+    body = client.get("/api/repos/o/r/latest-commit").json()
+    assert (body["message"], body["author_name"]) == ("First line", "")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["has space", "a..b", "-lead", "trail/", "x.lock", "a/.hidden", "a:b", "@", "a@{b"],
+)
+def test_names_git_refuses_are_rejected_locally(
+    calls: list[dict[str, Any]], name: str
+) -> None:
+    client = TestClient(app)
+    assert (
+        client.post("/api/repos/o/r/branches", json={"name": name}).status_code == 422
+    )
+    rename = client.post("/api/repos/o/r/branches/a/rename", json={"new_name": name})
+    assert rename.status_code == 422
+    assert calls == []
+
+
+def test_branch_needs_one_starting_point(calls: list[dict[str, Any]]) -> None:
+    body = {"name": "new", "source": "dev", "sha": "abc"}
+    response = TestClient(app).post("/api/repos/o/r/branches", json=body)
+    assert response.status_code == 422
+    assert "not both" in response.text
+    assert calls == []
+
+
+def test_readme_404_tells_missing_readme_from_bad_ref(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The docs folder exists on the default branch but has no README; ref "gone" doesn't exist.
+    _fake_github(
+        monkeypatch,
+        {"/repos/o/r/contents/docs": httpx.Response(200, json=[])},
+    )
+    client = TestClient(app)
+    assert client.get("/api/repos/o/r/readme?path=docs").json() is None
+    calls: list[dict[str, Any]] = []
+
+    async def by_ref(method: str, path: str, kind: str = "create", **kw: Any) -> Any:
+        calls.append(kw)
+        raise HTTPException(404, "GitHub: No commit found for the ref gone")
+
+    monkeypatch.setattr(github, "request", by_ref)
+    assert client.get("/api/repos/o/r/readme?path=docs&ref=gone").status_code == 404
+
+
+def test_checks_cache_expires_so_a_new_permission_shows_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(branches_route, "no_checks_cache", {})
+    clock = [1000.0]
+    monkeypatch.setattr(branches_route.time, "monotonic", lambda: clock[0])
+    denied = HTTPException(403, "GitHub: Resource not accessible by integration")
+    queries = _overview_fakes(monkeypatch, denied)
+    client = TestClient(app)
+    client.get("/api/repos/o/r/branch-overview")
+    client.get("/api/repos/o/r/branch-overview")
+    clock[0] += branches_route.NO_CHECKS_TTL_SECONDS + 1
+    client.get("/api/repos/o/r/branch-overview")
+    # Tried with checks, skipped while cached, tried again once the entry expired.
+    assert [q["checks"] for q in queries] == [True, False, False, True, False]

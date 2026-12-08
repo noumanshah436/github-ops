@@ -30,7 +30,8 @@ class GitHubClient:
         await self._http.aclose()
 
     @staticmethod
-    def _token(kind: TokenKind) -> str:
+    def token(kind: TokenKind) -> str:
+        """The saved token of this kind; HTTP 400 if there is none."""
         token = token_store.get(kind)
         if not token:
             raise HTTPException(
@@ -49,7 +50,7 @@ class GitHubClient:
         token: str | None = None,
     ) -> httpx.Response:
         """Call GitHub. On failure raise an HTTPException with GitHub's status and message."""
-        headers = {"Authorization": f"Bearer {token or self._token(kind)}"}
+        headers = {"Authorization": f"Bearer {token or self.token(kind)}"}
         clean = {k: v for k, v in (params or {}).items() if v not in (None, "")}
         try:
             response = await self._http.request(
@@ -70,8 +71,9 @@ class GitHubClient:
         return response
 
     async def get_json(
-        self, path: str, kind: TokenKind = "create", **params: Any
+        self, path: str, kind: TokenKind = "create", /, **params: Any
     ) -> Any:
+        """GET a path; keyword arguments are query parameters (any name, `path` included)."""
         response = await self.request("GET", path, kind, params=params)
         return response.json() if response.content else None
 

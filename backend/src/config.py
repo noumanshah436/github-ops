@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     token_env_file: Path = BACKEND_DIR / ".env"
     # Browser origins allowed to call the API: the frontend dev server.
     cors_origins: list[str] = ["http://127.0.0.1:5173", "http://localhost:5173"]
+    # Host headers the API answers. A web page that points its own domain at 127.0.0.1 (DNS
+    # rebinding) gets past CORS, but sends its own domain as Host, so it's refused here.
+    # Add this machine's name or address if you change `host` to listen beyond loopback.
+    trusted_hosts: list[str] = ["127.0.0.1", "localhost"]
 
 
 settings = Settings()

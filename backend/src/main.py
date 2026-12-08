@@ -5,9 +5,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import RedirectResponse
 
 from src.api.routes.actions import router as actions_router
+from src.api.routes.branches import router as branches_router
 from src.api.routes.pulls import router as pulls_router
 from src.api.routes.repos import router as repos_router
 from src.api.routes.tokens import router as tokens_router
@@ -40,7 +42,17 @@ app.add_middleware(
     allow_headers=["Content-Type"],
 )
 
-for router in (tokens_router, repos_router, pulls_router, actions_router):
+# Refuse requests addressed to any other host name (DNS rebinding). Added last, so it runs
+# first, before CORS answers anything.
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.trusted_hosts)
+
+for router in (
+    tokens_router,
+    repos_router,
+    branches_router,
+    pulls_router,
+    actions_router,
+):
     app.include_router(router, prefix="/api")
 
 
